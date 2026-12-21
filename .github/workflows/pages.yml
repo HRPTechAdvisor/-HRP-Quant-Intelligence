@@ -51,17 +51,18 @@ jobs:
                   continue
               try:
                   exchange='NYSEARCA' if s in ('SPY','QQQ') else 'NYSE' if s=='JPM' else 'NASDAQ'
-                  r=requests.get('https://www.google.com/finance/quote/'+s+':'+exchange,headers={'User-Agent':'HRPQuantResearch/1.0'},timeout=12)
-                  soup=BeautifulSoup(r.text if r.ok else '', 'html.parser')
-                  el=soup.select_one('.YMlKec.fxKbKc')
-                  if not el:
-                      page.goto('https://www.google.com/finance/quote/'+s+':'+exchange,wait_until='domcontentloaded',timeout=20000)
-                      el=BeautifulSoup(page.content(),'html.parser').select_one('.YMlKec.fxKbKc')
-                  if not el:
-                      page.goto('https://finance.yahoo.com/quote/'+s+'/',wait_until='domcontentloaded',timeout=20000)
-                      el=BeautifulSoup(page.content(),'html.parser').select_one('[data-testid="qsp-price"]')
-                  if not el: continue
-                  p=float(el.get_text(strip=True).replace(chr(36),'').replace(',',''))
+                  p=None
+                  for url,selector in [('https://www.google.com/finance/quote/'+s+':'+exchange,'.YMlKec.fxKbKc'),('https://finance.yahoo.com/quote/'+s+'/','[data-testid="qsp-price"]'),('https://www.marketwatch.com/investing/stock/'+s.lower(),'bg-quote.value')]:
+                      try:
+                          page.goto(url,wait_until='domcontentloaded',timeout=15000)
+                          raw=page.locator(selector).first.inner_text(timeout=8000)
+                          p=float(raw.strip().replace(chr(36),'').replace(',',''))
+                          if p>0:
+                              print(s,url,p)
+                              break
+                      except Exception as exc:
+                          print(s,url,type(exc).__name__,str(exc)[:150])
+                  if p is None: continue
                   if not p>0: continue
                   d['status']='Public page observation; exchange timestamp unverified'
                   q=d['quotes']
@@ -78,7 +79,7 @@ jobs:
                       d['forecasts'].append({'time':now,'price':p,'raw':raw,'prediction':raw+bias,'actual':None})
                   d['quotes']=q[-300:]
                   d['forecasts']=d['forecasts'][-300:]
-              except (requests.RequestException,ValueError,AttributeError): pass
+              except Exception as exc: print(s,type(exc).__name__,str(exc)[:200])
           json.dump(state,open('monitor.json','w'))
           json.dump(state,open('public/monitor.json','w'))
           PY
