@@ -1,7 +1,9 @@
-name: Deploy mobile backtester
+name: Deploy market monitor
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '17,47 13-21 * * 1-5'
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,10 +20,64 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
+      - uses: actions/cache@v4
         with:
-          enablement: true
-      - run: mkdir -p public && cp index.html public/index.html
+          path: monitor.json
+          key: monitor-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: monitor-
+      - run: pip install beautifulsoup4 requests
+      - run: |
+          mkdir -p public
+          python - <<'PY'
+          import requests,json,time,re,os,statistics
+          from bs4 import BeautifulSoup
+          from datetime import datetime,timezone
+          from zoneinfo import ZoneInfo
+          symbols='AAPL MSFT NVDA AMZN GOOGL META TSLA SPY QQQ AMD NFLX JPM'.split()
+          try: state=json.load(open('monitor.json'))
+          except (OSError,ValueError): state={}
+          now=int(time.time())
+          et=datetime.now(ZoneInfo('America/New_York'))
+          for s in symbols:
+              d=state.setdefault(s,{'quotes':[],'forecasts':[]})
+              d['status']='Quote unavailable'
+              if et.weekday()>=5 or not 570<=et.hour*60+et.minute<960:
+                  d['status']='Outside regular trading hours'
+                  continue
+              try:
+                  exchange='NYSEARCA' if s in ('SPY','QQQ') else 'NYSE' if s=='JPM' else 'NASDAQ'
+                  r=requests.get('https://www.google.com/finance/quote/'+s+':'+exchange,headers={'User-Agent':'HRPQuantResearch/1.0'},timeout=12)
+                  r.raise_for_status()
+                  soup=BeautifulSoup(r.text,'html.parser')
+                  el=soup.select_one('.YMlKec.fxKbKc')
+                  if not el: continue
+                  p=float(el.get_text(strip=True).replace('$','').replace(',',''))
+                  if not p>0: continue
+                  d['status']='Public page observation; exchange timestamp unverified'
+                  q=d['quotes']
+                  for f in d['forecasts']:
+                      if f.get('actual') is None and 3600<=now-f['time']<=4500:
+                          f['actual']=p/f['price']-1
+                      elif f.get('actual') is None and now-f['time']>4500: f['expired']=True
+                  q.append([now,p])
+                  returns=[b[1]/a[1]-1 for a in q for b in q if 3300<=b[0]-a[0]<=4500]
+                  if len(returns)>=20 and et.hour*60+et.minute<900:
+                      resolved=[f for f in d['forecasts'] if f.get('actual') is not None]
+                      bias=statistics.mean(f['actual']-f['raw'] for f in resolved) if len(resolved)>=10 else 0
+                      raw=statistics.median(returns)
+                      d['forecasts'].append({'time':now,'price':p,'raw':raw,'prediction':raw+bias,'actual':None})
+                  d['quotes']=q[-300:]
+                  d['forecasts']=d['forecasts'][-300:]
+              except (requests.RequestException,ValueError,AttributeError): pass
+          json.dump(state,open('monitor.json','w'))
+          json.dump(state,open('public/monitor.json','w'))
+          PY
+          cat > public/index.html <<'HTML'
+          <!doctype html><html><meta name="viewport" content="width=device-width,initial-scale=1"><title>HRP Quant Intelligence</title><style>body{font:18px system-ui;background:#101827;color:white;max-width:540px;margin:auto;padding:24px}input,select,button{font:inherit;width:100%;padding:14px;box-sizing:border-box;margin:8px 0 20px}section{background:#233047;padding:20px;border-radius:16px}small{color:#c0cbdc}</style><h1>HRP Quant Intelligence</h1><p>Real public quote research. No accounts or deposits.</p><label>Stock<select id="s"></select></label><label>Pretend investment<input id="a" type="number" min="1" value="100"></label><button id="go">View next-hour estimate</button><section id="out">Loading observations...</section><p><small>Scheduled snapshots, not live exchange data. Forecasts are experimental and can be wrong.</small></p><script>
+          let data={};const $=x=>document.getElementById(x);async function load(){try{let r=await fetch('monitor.json',{cache:'no-store'});if(!r.ok)throw Error();data=await r.json();$('s').replaceChildren(...Object.keys(data).map(s=>new Option(s,s)));show()}catch{$('out').textContent='Market observations unavailable.'}}function show(){let d=data[$('s').value],a=Number($('a').value);if(!d||!Number.isFinite(a)||a<=0)return;let q=d.quotes.at(-1),f=d.forecasts.at(-1),v=d.forecasts.filter(x=>x.actual!=null);let lines=[d.status,q?'Observed price: $'+q[1].toFixed(2)+' at '+new Date(q[0]*1000).toLocaleString():'No observed price'];if(f&&Date.now()/1000-f.time<3600&&d.status.startsWith('Public'))lines.push('Experimental estimate: $'+(a*(1+f.prediction)).toFixed(2));else lines.push('No current forecast; collecting observations.');lines.push('Verified outcomes: '+v.length);if(v.length)lines.push('Direction accuracy: '+(100*v.filter(x=>Math.sign(x.actual)===Math.sign(x.prediction)).length/v.length).toFixed(1)+'%');$('out').replaceChildren(...lines.map(t=>{let p=document.createElement('p');p.textContent=t;return p}))}$('go').onclick=show;$('s').onchange=show;load();
+          </script></html>
+          HTML
+      - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public
