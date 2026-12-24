@@ -1,0 +1,43 @@
+name: Repository integrity
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: integrity-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  integrity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate tracked Python and JSON source
+        shell: python
+        run: |
+          import ast, json, pathlib, subprocess
+          paths = subprocess.check_output(['git','ls-files','-z']).decode().split('\0')
+          errors = []
+          for name in filter(None, paths):
+              p = pathlib.Path(name)
+              if p.is_symlink() or not p.is_file() or any(x in {'node_modules','vendor','ThirdParty','Binaries'} for x in p.parts):
+                  continue
+              if p.suffix not in {'.py','.json'}:
+                  continue
+              try:
+                  raw = p.read_text(encoding='utf-8-sig')
+                  if raw.startswith('version https://git-lfs.github.com/spec/v1'):
+                      continue
+                  if p.suffix == '.py':
+                      ast.parse(raw, filename=name)
+                  else:
+                      json.loads(raw)
+              except (ValueError, SyntaxError, UnicodeError) as exc:
+                  errors.append(f'{name}: {exc}')
+          if errors:
+              raise SystemExit('\n'.join(errors))
+          print('Tracked Python and JSON syntax checks passed')
