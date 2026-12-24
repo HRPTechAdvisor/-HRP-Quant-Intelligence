@@ -41,3 +41,13 @@ jobs:
           if errors:
               raise SystemExit('\n'.join(errors))
           print('Tracked Python and JSON syntax checks passed')
+      - name: Validate standalone JavaScript syntax
+        shell: bash
+        run: |
+          git ls-files -z -- '*.mjs' '*.cjs' | while IFS= read -r -d '' file; do
+            if [[ "$file" == */vendor/* || "$file" == */node_modules/* ]]; then continue; fi
+            if head -c 42 "$file" | grep -q '^version https://git-lfs.github.com/spec/v1'; then continue; fi
+            node --check "$file" || exit 1
+          done
+      - name: Check unresolved merge markers in tracked changes
+        run: git diff-tree --check --root HEAD
